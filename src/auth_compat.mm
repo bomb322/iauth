@@ -2517,6 +2517,21 @@ static bool is_incompatible_buy_response(NSDictionary* pd) {
   return false;
 }
 
+// The purchase succeeded, but Apple sold the Mac build (.pkg on osxapps.itunes.apple.com) of an app
+// that also has an iPhone build (e.g. Prime Video, WhatsApp, CapCut). Replace it with the iPhone
+// build via Configurator (evid=0 so idroid-anisetted looks up the iPhone externalVersionId).
+static bool is_mac_build_buy_response(NSDictionary* pd) {
+  if (![pd isKindOfClass:[NSDictionary class]]) return false;
+  NSArray* list = [pd[@"songList"] isKindOfClass:[NSArray class]] ? pd[@"songList"]
+                : ([pd[@"items"] isKindOfClass:[NSArray class]] ? pd[@"items"] : nil);
+  if (list.count != 1 || ![list[0] isKindOfClass:[NSDictionary class]]) return false;
+  NSDictionary* item = (NSDictionary*)list[0];
+  id url = item[@"URL"] ?: item[@"url"];
+  if (![url isKindOfClass:[NSString class]]) return false;
+  NSString* host = [NSURL URLWithString:(NSString*)url].host.lowercaseString;
+  return [host isEqualToString:@"osxapps.itunes.apple.com"];
+}
+
 static void apply_synth_buy_to_result(id result, NSDictionary* synth) {
   if (!result || ![synth isKindOfClass:[NSDictionary class]]) return;
   objc_setAssociatedObject(result, &kSynthBuyAssocKey, synth, OBJC_ASSOCIATION_RETAIN);
@@ -2765,13 +2780,15 @@ static void hook_purchase_proto_handle(id self, SEL _cmd, id task, id metrics, i
     //   (a) MZBuy under MacAppStore (dt:1) rejects an iOS-only app as "App Not Compatible", OR
     //   (b) MZBuy returns fail=2072 ("Sign-In Required") on a free/redownload purchase AND a
     //       Configurator session is already authenticated (avoids Apple's HTTP 429 on rapid
-    //       /auth/v1/native/fast re-auth and directly acquires iOS-only apps in one shot).
+    //       /auth/v1/native/fast re-auth and directly acquires iOS-only apps in one shot), OR
+    //   (c) MZBuy sells the Mac build (osxapps.itunes.apple.com): acquire the iPhone build instead.
     if (g_is_appstored && dd_is_buy_path(path) &&
         [decodedObj isKindOfClass:[NSDictionary class]]) {
       NSDictionary* decDict = (NSDictionary*)decodedObj;
       bool isIncompat = is_incompatible_buy_response(decDict);
       bool isSignInReq = !isIncompat && is_sign_in_required_buy_response(decDict);
-      if (isIncompat || isSignInReq) {
+      bool isMacBuild = !isIncompat && !isSignInReq && is_mac_build_buy_response(decDict);
+      if (isIncompat || isSignInReq || isMacBuild) {
         uint64_t itemId = 0;
         uint64_t evid = 0;
         uint64_t dsid = 0;
@@ -2782,8 +2799,9 @@ static void hook_purchase_proto_handle(id self, SEL _cmd, id task, id metrics, i
         bool isFreeOrRdl = false;
         dd_extract_buy_context_from_task(task, &itemId, &evid, &dsid, &buyHost, &sf, &xtok,
                                          &cookieRaw, &isFreeOrRdl);
-        if (itemId > 0 && (isIncompat || isFreeOrRdl)) {
-          const char* reasonTag = isIncompat ? "incompatible" : "signin-2072-free";
+        if (isMacBuild) evid = 0;  // discard Mac evid so daemon looks up iPhone evid via MDM
+        if (itemId > 0 && (isIncompat || isMacBuild || isFreeOrRdl)) {
+          const char* reasonTag = isIncompat ? "incompatible" : isMacBuild ? "mac-build" : "signin-2072-free";
           bool savedOnly = isSignInReq;
           bool autoPurch = isFreeOrRdl;
           logf("PurchaseProtoResp %s item=%llu evid=%llu dsid=%llu free=%d host=%s -> Configurator fallback",
@@ -4145,8 +4163,9 @@ static void hook_app_dl_main(id self, SEL _cmd, id handler) {
         PlaintextAsset asset;
         bool haveAsset = false;
         bool isLoopback = false;
-        if (dpLen > 0) {
-          haveAsset = dd_fetch_plaintext_ipa(itemId, evid, dsid, sf, asset) && asset.url.length > 0;
+        if (dpLen > 0 || [pkgHost.lowercaseString isEqualToString:@"osxapps.itunes.apple.com"]) {
+          uint64_t fetchEvid = [pkgHost.lowercaseString isEqualToString:@"osxapps.itunes.apple.com"] ? 0 : evid;
+          haveAsset = dd_fetch_plaintext_ipa(itemId, fetchEvid, dsid, sf, asset) && asset.url.length > 0;
         } else {
           id pu = pdict[@"package_url"];
           NSString* us = nil;
