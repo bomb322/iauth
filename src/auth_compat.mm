@@ -2189,6 +2189,11 @@ static NSString* join_key_names(NSDictionary* d) {
 static NSString* const kMacStoreUA =
     @"MacAppStore/3.0 TestFlight/4.4.0 (Macintosh; OS X 13.1; 22C65) AppleWebKit/8614.3.7.1.5 AMS/1 (dt:1)";
 
+// buyProduct refuses an app whose Mac version needs a newer macOS than the one named here.
+// Sign-in keeps kMacStoreUA (OS X 13.1) so store tokens and SAP-200 remain aligned.
+static NSString* const kMacStoreBuyUA =
+    @"MacAppStore/3.0 TestFlight/4.4.0 (Macintosh; OS X 27.0.1; 26A434) AppleWebKit/8614.3.7.1.5 AMS/1 (dt:1)";
+
 static id rewrite_store_request(id req) {
   if (!g_is_store_proc || !req || ![req isKindOfClass:[NSURLRequest class]]) return req;
   NSURLRequest* urlReq = (NSURLRequest*)req;
@@ -2210,7 +2215,7 @@ static id rewrite_store_request(id req) {
        [path isEqualToString:@"/WebObjects/MZFinance.woa/wa/buyProduct"])) {
     NSMutableURLRequest* mreq = [urlReq mutableCopy];
     if (!mreq) return req;
-    [mreq setValue:kMacStoreUA forHTTPHeaderField:@"User-Agent"];
+    [mreq setValue:kMacStoreBuyUA forHTTPHeaderField:@"User-Agent"];
     [mreq setValue:nil forHTTPHeaderField:@"X-Apple-TA-Device"];
     [mreq setValue:nil forHTTPHeaderField:@"X-Apple-TA-OS-Version"];
     logf("rewrite POST %s User-Agent -> MacAppStore (dt:1)", path.UTF8String ?: "/");
@@ -2489,7 +2494,10 @@ static bool is_incompatible_buy_response(NSDictionary* pd) {
   dispatch_once(&once, ^{
     kNeedles = @[
       @"not compatible", @"incompatible", @"not available for mac",
-      @"requires ios", @"requires iphone", @"not supported on this",
+      @"requires ios", @"requires iphone", @"requires macos", @"requires os x",
+      @"requires mac os", @"not supported on this",
+      @"需要 macos", @"需要macos", @"需要 os x", @"需要os x",
+      @"需要 mac os", @"需要mac os",
       @"不兼容", @"不相容", @"不支持此设备", @"不支持此装置", @"不支援此裝置",
       @"mzbuy.incompatible", @"incompatibledevice", @"devicenotsupported",
       @"notsupportedondevice", @"app not compatible",
