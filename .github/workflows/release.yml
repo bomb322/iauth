@@ -84,8 +84,69 @@ jobs:
 
       - name: Build .deb packages
         run: |
-          chmod +x build.sh build_deps.sh fetch_deps.sh
-          ./build.sh
+          set -eu
+          VERSION="${{ steps.meta.outputs.version }}"
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          SDK_VER="$(xcrun --sdk iphoneos --show-sdk-version)"
+          SDK_MAJOR="${SDK_VER%%.*}"
+          if [ "$SDK_MAJOR" -ge 27 ] 2>/dev/null; then
+            IOS_MIN_VER="27.0"
+          else
+            IOS_MIN_VER="${SDK_MAJOR}.0"
+          fi
+          rm -rf out
+          mkdir -p out/payload out/base
+          echo "==> Downloading official v0.7.0 base payload..."
+          curl -fSL "https://github.com/tiann/iauth/releases/download/v0.7.0/dev.idroid.ext.appleauth_0.7.0_iphoneos-arm64e.deb" -o out/base/base.deb
+          tar -xf out/base/base.deb -C out/base
+          tar -xzf out/base/data.tar.gz -C out/payload
+
+          echo "==> Compiling updated AuthCompat.dylib (v$VERSION, ios$IOS_MIN_VER)..."
+          xcrun -sdk iphoneos clang++ \
+            -arch arm64e -miphoneos-version-min="$IOS_MIN_VER" -isysroot "$SDK" \
+            -dynamiclib -std=c++20 -O2 -fobjc-arc -Wall -Wextra \
+            -DIDROID_PKG_VERSION="\"$VERSION\"" \
+            -install_name @rpath/AuthCompat.dylib \
+            -framework Foundation -framework Security \
+            src/auth_compat.mm \
+            src/function_hooks.mm \
+            -o out/payload/usr/lib/TweakInject/AuthCompat.dylib
+          codesign -f -s - out/payload/usr/lib/TweakInject/AuthCompat.dylib
+          chmod 0755 out/payload/usr/lib/TweakInject/AuthCompat.dylib
+
+          cp -R pkg/var/jb/Library out/payload/
+          cp pkg/var/jb/usr/lib/TweakInject/AuthCompat.plist out/payload/usr/lib/TweakInject/AuthCompat.plist
+          chmod 0644 out/payload/usr/lib/TweakInject/AuthCompat.plist
+
+          APP="out/payload/Applications/AppleAuthImporter.app"
+          plutil -replace CFBundleShortVersionString -string "$VERSION" "$APP/Info.plist"
+          plutil -replace CFBundleVersion -string "$VERSION" "$APP/Info.plist"
+          codesign -f -s - "$APP"
+
+          pack_deb() {
+            arch="$1"
+            root="$2"
+            work="out/$arch"
+            deb="out/dev.idroid.ext.appleauth_${VERSION}_${arch}.deb"
+            mkdir -p "$work/stage$root" "$work/control"
+            cp -R out/payload/. "$work/stage$root/"
+            for plist in "$work/stage$root"/Library/LaunchDaemons/*.plist; do
+              sed "s#/var/jb/#$root/#g" "$plist" > "$work/plist"
+              cat "$work/plist" > "$plist"
+              plutil -lint "$plist"
+            done
+            find "$work/stage" -type d -exec chmod 0755 {} +
+            sed "s/^Architecture:.*/Architecture: $arch/" DEBIAN/control > "$work/control/control"
+            chmod 0644 "$work/control/control"
+            COPYFILE_DISABLE=1 tar --format=ustar --no-xattrs --uid=0 --gid=0 --uname=root --gname=wheel \
+              -czf "$work/control.tar.gz" -C "$work/control" .
+            COPYFILE_DISABLE=1 tar --format=ustar --no-xattrs --uid=0 --gid=0 --uname=root --gname=wheel \
+              -czf "$work/data.tar.gz" -C "$work/stage" .
+            python3 scripts/pack_deb.py "$work/control.tar.gz" "$work/data.tar.gz" "$deb"
+          }
+
+          pack_deb iphoneos-arm64 /var/jb
+          pack_deb iphoneos-arm64e ""
 
       - name: Verify binary architectures (arm64 vs arm64e)
         run: |
