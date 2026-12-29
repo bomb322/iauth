@@ -83,7 +83,9 @@ jobs:
           key: deps-${{ runner.os }}-${{ runner.arch }}-ios${{ steps.xcode.outputs.sdk_ver }}-${{ hashFiles('fetch_deps.sh', 'build_deps.sh', 'patches/**') }}
 
       - name: Build .deb packages
-        run: ./build.sh
+        run: |
+          chmod +x build.sh build_deps.sh fetch_deps.sh
+          ./build.sh
 
       - name: Verify binary architectures (arm64 vs arm64e)
         run: |
