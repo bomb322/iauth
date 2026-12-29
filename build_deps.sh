@@ -252,6 +252,7 @@ with tempfile.TemporaryDirectory(prefix="unicorn-ios-arm64-", dir=build_root) as
         "cmake", "-S", str(src), "-B", str(bld), *gen,
         "-DCMAKE_BUILD_TYPE=Release",
         "-DCMAKE_SYSTEM_NAME=Darwin",
+        "-DCMAKE_SYSTEM_PROCESSOR=arm64",
         f"-DCMAKE_C_COMPILER={wrapper}",
         "-DBUILD_SHARED_LIBS=OFF",
         "-DUNICORN_BUILD_TESTS=OFF",
